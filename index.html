@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Ivy Tower Let</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #1b2430;
+    display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+  }
+  #wrap {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    height: 100vh;
+    max-height: 720px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #87c7e8;
+  }
+  #hud {
+    position: absolute;
+    top: 14px; left: 0; right: 0;
+    text-align: center;
+    color: #fff;
+    font-size: 42px;
+    font-weight: 800;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.4), 0 0 2px rgba(0,0,0,0.6);
+    pointer-events: none;
+    letter-spacing: 1px;
+  }
+  #best {
+    position: absolute;
+    top: 62px; left: 0; right: 0;
+    text-align: center;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    opacity: 0.85;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+    pointer-events: none;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 20, 30, 0.55);
+    color: #fff;
+    text-align: center;
+    padding: 24px;
+  }
+  #overlay h1 {
+    font-size: 28px;
+    margin: 0 0 6px;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.5);
+  }
+  #overlay .sub {
+    font-size: 15px;
+    opacity: 0.9;
+    margin-bottom: 22px;
+    max-width: 280px;
+    line-height: 1.5;
+  }
+  #overlay .score-line {
+    font-size: 18px;
+    margin-bottom: 22px;
+  }
+  #overlay .score-line b { font-size: 30px; display: block; }
+  .btn {
+    background: linear-gradient(180deg, #ffb057, #d97d1f);
+    border: none;
+    color: #2b1400;
+    font-weight: 800;
+    font-size: 18px;
+    padding: 14px 34px;
+    border-radius: 30px;
+    box-shadow: 0 6px 0 #8f5710, 0 8px 16px rgba(0,0,0,0.35);
+    cursor: pointer;
+    letter-spacing: 0.5px;
+  }
+  .btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #8f5710; }
+  #hint {
+    position: absolute;
+    bottom: 14px; left: 0; right: 0;
+    text-align: center;
+    color: rgba(255,255,255,0.75);
+    font-size: 12px;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hud">0</div>
+  <div id="best">NAJBOLJI: 0</div>
+  <div id="hint">Klikni / SPACE / dodirni za let</div>
+  <div id="overlay">
+    <h1>IVY TOWER LET</h1>
+    <div class="sub">Leti kroz kule obrasle bršljanom. Klikni, dodirni ili pritisni SPACE da poletiš — pusti pa padaš.</div>
+    <button class="btn" id="startBtn">START</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const hud = document.getElementById('hud');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const hint = document.getElementById('hint');
+
+  let W, H, DPR;
+  function resize() {
+    const wrap = document.getElementById('wrap');
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = wrap.clientWidth;
+    H = wrap.clientHeight;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const BEST_KEY = 'ivyTowerBest';
+  let best = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+  bestEl.textContent = 'NAJBOLJI: ' + best;
+
+  // ---------- World state ----------
+  const GRAVITY = 1550;      // px/s^2
+  const FLAP_VY = -430;      // px/s impulse
+  const MAX_FALL = 620;
+  const SCROLL_BASE = 145;   // px/s
+  let scrollSpeed = SCROLL_BASE;
+
+  let state = 'menu'; // menu | playing | dead
+  let score = 0;
+  let towers = [];
+  let groundOffset = 0;
+  let bgOffset = 0;
+  let elapsed = 0;
+
+  const player = {
+    x: 0, y: 0, vy: 0, angle: 0,
+    r: 18, // collision radius
+    animT: 0
+  };
+
+  function resetPlayer() {
+    player.x = W * 0.32;
+    player.y = H * 0.45;
+    player.vy = 0;
+    player.angle = 0;
+    player.animT = 0;
+  }
+
+  const GAP = () => Math.max(150, H * 0.28);
+  const TOWER_W = 62;
+  const TOWER_SPACING = () => Math.max(170, W * 0.6);
+
+  function spawnTower(xStart) {
+    const margin = 60;
+    const gap = GAP();
+    const minCenter = margin + gap / 2 + 20;
+    const maxCenter = H - 70 - gap / 2;
+    const center = minCenter + Math.random() * Math.max(20, (maxCenter - minCenter));
+    towers.push({
+      x: xStart,
+      gapCenter: center,
+      gapHalf: gap / 2,
+      passed: false,
+      seed: Math.random() * 1000
+    });
+  }
+
+  function initTowers() {
+    towers = [];
+    let x = W + 40;
+    for (let i = 0; i < 5; i++) {
+      spawnTower(x);
+      x += TOWER_SPACING();
+    }
+  }
+
+  function startGame() {
+    state = 'playing';
+    score = 0;
+    scrollSpeed = SCROLL_BASE;
+    elapsed = 0;
+    resetPlayer();
+    initTowers();
+    overlay.style.display = 'none';
+    hint.style.opacity = '1';
+    hud.textContent = '0';
+  }
+
+  function flap() {
+    if (state === 'menu') { startGame(); return; }
+    if (state === 'dead') return;
+    player.vy = FLAP_VY;
+  }
+
+  function gameOver() {
+    state = 'dead';
+    if (score > best) {
+      best = score;
+      localStorage.setItem(BEST_KEY, String(best));
+    }
+    bestEl.textContent = 'NAJBOLJI: ' + best;
+    overlay.style.display = 'flex';
+    overlay.innerHTML = `
+      <h1>PAO SI!</h1>
+      <div class="score-line">Rezultat<b>${score}</b></div>
+      <button class="btn" id="retryBtn">IGRAJ PONOVNO</button>
+    `;
+    document.getElementById('retryBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      startGame();
+    });
+  }
+
+  // ---------- Input ----------
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'ArrowUp') {
+      e.preventDefault();
+      flap();
+    }
+  });
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    flap();
+  });
+  startBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    startGame();
+  });
+
+  // ---------- Drawing: character (drawn to resemble the source photo) ----------
+  function drawCharacter(x, y, angle, t) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+
+    const bob = Math.sin(t * 10) * 1.5;
+    ctx.translate(0, bob);
+
+    // shadow
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.beginPath();
+    ctx.ellipse(2, 26, 16, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#000';
+    ctx.fill();
+    ctx.restore();
+
+    // coat flaps (tan/camel trench coat), trailing behind
+    ctx.fillStyle = '#c68a4e';
+    ctx.beginPath();
+    ctx.moveTo(-6, -2);
+    ctx.quadraticCurveTo(-22 - Math.sin(t * 12) * 3, 6, -20 - Math.sin(t * 12) * 4, 24);
+    ctx.quadraticCurveTo(-8, 20, -4, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // legs - olive cargo pants
+    ctx.fillStyle = '#6b7a4f';
+    ctx.fillRect(-7, 16, 6, 12);
+    ctx.fillRect(2, 16, 6, 12);
+    // boots - black
+    ctx.fillStyle = '#1c1c1c';
+    ctx.fillRect(-8, 26, 8, 5);
+    ctx.fillRect(1, 26, 8, 5);
+
+    // body / coat torso
+    const coatGrad = ctx.createLinearGradient(-14, -10, 14, 20);
+    coatGrad.addColorStop(0, '#d69a5c');
+    coatGrad.addColorStop(1, '#b87c3f');
+    ctx.fillStyle = coatGrad;
+    ctx.beginPath();
+    ctx.moveTo(-13, -8);
+    ctx.quadraticCurveTo(-16, 8, -11, 20);
+    ctx.lineTo(11, 20);
+    ctx.quadraticCurveTo(16, 8, 13, -8);
+    ctx.quadraticCurveTo(0, -14, -13, -8);
+    ctx.closePath();
+    ctx.fill();
+
+    // coat lapels
+    ctx.fillStyle = '#a3703a';
+    ctx.beginPath();
+    ctx.moveTo(-2, -9);
+    ctx.lineTo(-8, 2);
+    ctx.lineTo(-1, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(2, -9);
+    ctx.lineTo(8, 2);
+    ctx.lineTo(1, 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // black t-shirt sliver at neck
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.moveTo(-3, -9);
+    ctx.lineTo(3, -9);
+    ctx.lineTo(2, -2);
+    ctx.lineTo(-2, -2);
+    ctx.closePath();
+    ctx.fill();
+
+    // arms tucked (coat sleeves)
+    ctx.fillStyle = '#b87c3f';
+    ctx.beginPath();
+    ctx.ellipse(-14, 4, 5, 10, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(14, 4, 5, 10, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    // neck
+    ctx.fillStyle = '#e0a877';
+    ctx.fillRect(-3, -13, 6, 6);
+
+    // head
+    ctx.fillStyle = '#e8b384';
+    ctx.beginPath();
+    ctx.ellipse(0, -20, 10, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // short dark hair
+    ctx.fillStyle = '#2a2018';
+    ctx.beginPath();
+    ctx.arc(0, -25, 10.5, Math.PI, 0);
+    ctx.fill();
+    ctx.fillRect(-10, -26, 20, 4);
+
+    // beard
+    ctx.fillStyle = 'rgba(42,32,24,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(-8, -18);
+    ctx.quadraticCurveTo(-6, -8, 0, -7);
+    ctx.quadraticCurveTo(6, -8, 8, -18);
+    ctx.quadraticCurveTo(0, -13, -8, -18);
+    ctx.closePath();
+    ctx.fill();
+
+    // sunglasses
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.roundRect(-9, -23, 7, 4.5, 2);
+    ctx.roundRect(2, -23, 7, 4.5, 2);
+    ctx.fill();
+    ctx.fillRect(-2, -21.5, 4, 1.5);
+    ctx.strokeStyle = '#111';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-9, -21.5); ctx.lineTo(-11.5, -21);
+    ctx.moveTo(9, -21.5); ctx.lineTo(11.5, -21);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // ---------- Background ----------
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#8fd0ee');
+    g.addColorStop(1, '#c9ecf5');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // soft clouds, parallax
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    const cloudSpots = [
+      [0.15, 0.15, 30], [0.5, 0.08, 22], [0.8, 0.22, 26],
+      [0.3, 0.35, 18], [0.65, 0.4, 20]
+    ];
+    for (const [fx, fy, r] of cloudSpots) {
+      const ox = (((fx * (W + 200)) - bgOffset * 0.3) % (W + 200) + (W + 200)) % (W + 200) - 100;
+      const oy = fy * H;
+      ctx.beginPath();
+      ctx.ellipse(ox, oy, r, r * 0.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(ox + r * 0.7, oy + r * 0.15, r * 0.7, r * 0.45, 0, 0, Math.PI * 2);
+      ctx.ellipse(ox - r * 0.7, oy + r * 0.1, r * 0.6, r * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // faint tram-line street silhouette near bottom, nod to the source photo
+    ctx.strokeStyle = 'rgba(60,60,70,0.25)';
+    ctx.lineWidth = 3;
+    const railY = H - 42;
+    ctx.beginPath();
+    ctx.moveTo(0, railY);
+    ctx.lineTo(W, railY);
+    ctx.moveTo(0, railY + 6);
+    ctx.lineTo(W, railY + 6);
+    ctx.stroke();
+  }
+
+  function drawTower(t) {
+    const gapTop = t.gapCenter - t.gapHalf;
+    const gapBottom = t.gapCenter + t.gapHalf;
+
+    // pillar bodies
+    const grad = ctx.createLinearGradient(t.x, 0, t.x + TOWER_W, 0);
+    grad.addColorStop(0, '#3f7d4a');
+    grad.addColorStop(0.5, '#57a862');
+    grad.addColorStop(1, '#3a7143');
+    ctx.fillStyle = grad;
+    ctx.fillRect(t.x, 0, TOWER_W, gapTop);
+    ctx.fillRect(t.x, gapBottom, TOWER_W, H - gapBottom);
+
+    // caps
+    ctx.fillStyle = '#2f5e38';
+    ctx.fillRect(t.x - 6, gapTop - 18, TOWER_W + 12, 18);
+    ctx.fillRect(t.x - 6, gapBottom, TOWER_W + 12, 18);
+
+    // ivy leaves decoration
+    ctx.fillStyle = '#2c6b39';
+    const leafRows = 10;
+    for (let i = 0; i < leafRows; i++) {
+      const ly = (i / leafRows) * gapTop + (t.seed % 20);
+      if (ly > 0 && ly < gapTop - 4) {
+        const lx = t.x + (i % 2 === 0 ? 6 : TOWER_W - 12);
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, 6, 4, (i * 0.7), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const ly2 = gapBottom + 18 + (i / leafRows) * (H - gapBottom - 18);
+      if (ly2 < H) {
+        const lx2 = t.x + (i % 2 === 0 ? TOWER_W - 12 : 6);
+        ctx.beginPath();
+        ctx.ellipse(lx2, ly2, 6, 4, (i * 0.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.fillStyle = '#3c8a49';
+    for (let i = 0; i < 6; i++) {
+      const ly = 10 + i * 18;
+      if (ly < gapTop - 6) {
+        ctx.beginPath();
+        ctx.ellipse(t.x + TOWER_W / 2, ly, 4, 3, i, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function circleRectCollide(cx, cy, r, rx, ry, rw, rh) {
+    const nx = Math.max(rx, Math.min(cx, rx + rw));
+    const ny = Math.max(ry, Math.min(cy, ry + rh));
+    const dx = cx - nx, dy = cy - ny;
+    return (dx * dx + dy * dy) < (r * r);
+  }
+
+  // ---------- Update ----------
+  let lastTime = performance.now();
+  function update(dt) {
+    bgOffset += scrollSpeed * dt;
+
+    if (state !== 'playing') return;
+
+    elapsed += dt;
+    scrollSpeed = SCROLL_BASE + Math.min(120, elapsed * 3);
+
+    player.vy += GRAVITY * dt;
+    if (player.vy > MAX_FALL) player.vy = MAX_FALL;
+    player.y += player.vy * dt;
+    player.angle = Math.max(-0.5, Math.min(1.1, player.vy / 500));
+    player.animT += dt;
+
+    if (player.y - player.r < 0) {
+      player.y = player.r;
+      player.vy = 0;
+    }
+    if (player.y + player.r > H - 30) {
+      gameOver();
+      return;
+    }
+
+    for (const t of towers) {
+      t.x -= scrollSpeed * dt;
+
+      if (!t.passed && t.x + TOWER_W < player.x - player.r) {
+        t.passed = true;
+        score++;
+        hud.textContent = score;
+      }
+
+      const gapTop = t.gapCenter - t.gapHalf;
+      const gapBottom = t.gapCenter + t.gapHalf;
+      if (
+        circleRectCollide(player.x, player.y, player.r - 4, t.x, 0, TOWER_W, gapTop) ||
+        circleRectCollide(player.x, player.y, player.r - 4, t.x, gapBottom, TOWER_W, H - gapBottom)
+      ) {
+        gameOver();
+        return;
+      }
+    }
+
+    while (towers.length && towers[0].x + TOWER_W < -40) {
+      towers.shift();
+    }
+    const last = towers[towers.length - 1];
+    if (last && last.x < W - TOWER_SPACING()) {
+      spawnTower(last.x + TOWER_SPACING());
+    }
+  }
+
+  function draw() {
+    drawBackground();
+    for (const t of towers) drawTower(t);
+
+    // ground strip
+    ctx.fillStyle = '#5b8f4f';
+    ctx.fillRect(0, H - 30, W, 30);
+    ctx.fillStyle = '#4a7a40';
+    for (let x = -((bgOffset * 1) % 24); x < W; x += 24) {
+      ctx.fillRect(x, H - 30, 12, 6);
+    }
+
+    if (state !== 'dead') {
+      drawCharacter(player.x, state === 'menu' ? H * 0.45 + Math.sin(performance.now() / 300) * 8 : player.y,
+        state === 'menu' ? Math.sin(performance.now() / 300) * 0.15 : player.angle,
+        player.animT || performance.now() / 1000);
+    } else {
+      drawCharacter(player.x, player.y, Math.PI / 2, player.animT);
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.033, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  resetPlayer();
+  initTowers();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
