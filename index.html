@@ -142,7 +142,15 @@
   resize();
 
   const BEST_KEY = 'ivyTowerBest';
-  let best = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+  function readBest() {
+    try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10); }
+    catch (e) { return 0; }
+  }
+  function writeBest(val) {
+    try { localStorage.setItem(BEST_KEY, String(val)); }
+    catch (e) { /* storage unavailable, ignore */ }
+  }
+  let best = readBest();
   bestEl.textContent = 'NAJBOLJI: ' + best;
 
   // ---------- World state ----------
@@ -223,7 +231,7 @@
     state = 'dead';
     if (score > best) {
       best = score;
-      localStorage.setItem(BEST_KEY, String(best));
+      writeBest(best);
     }
     bestEl.textContent = 'NAJBOLJI: ' + best;
     overlay.style.display = 'flex';
